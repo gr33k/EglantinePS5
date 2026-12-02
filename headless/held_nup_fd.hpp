@@ -62,9 +62,38 @@ public:
         for (unsigned char c : name) if (c < 0x20 || c == 0x7f) return fail("name");
         const int dir = ::open(std::string(root).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         if (dir < 0) return fail("open root");
-        const int fd = ::openat(dir, std::string(name).c_str(), O_RDONLY | O_NOFOLLOW);
+        int fd = ::openat(dir, std::string(name).c_str(), O_RDONLY | O_NOFOLLOW);
+        const int openat_error = fd < 0 ? errno : 0;
+        int direct_open_error = 0;
+        int held_root_error = 0;
+        bool identity_mismatch = false;
+        if (fd < 0 && (openat_error == EPERM || openat_error == EACCES ||
+                       openat_error == ENOTSUP || openat_error == EOPNOTSUPP ||
+                       openat_error == ENOSYS)) {
+            // PS5's mounted USB route can deny openat even when direct open
+            // succeeds. Preserve the held root identity across the direct
+            // O_NOFOLLOW leaf open. A mounted file can report a different
+            // device ID from its directory, so that is not a root check.
+            struct stat held_root{}, current_root{};
+            if (::fstat(dir, &held_root) == 0) {
+                fd = ::open(std::string(path).c_str(), O_RDONLY | O_NOFOLLOW);
+                direct_open_error = fd < 0 ? errno : 0;
+                const bool same_root = fd >= 0 &&
+                    ::lstat(std::string(root).c_str(), &current_root) == 0 &&
+                    S_ISDIR(current_root.st_mode) &&
+                    current_root.st_dev == held_root.st_dev &&
+                    current_root.st_ino == held_root.st_ino;
+                if (!same_root && fd >= 0) { identity_mismatch = true; ::close(fd); fd = -1; }
+            } else held_root_error = errno;
+        }
         ::close(dir);
-        if (fd < 0) return fail("open source");
+        if (fd < 0) {
+            if (error) *error = "open source openat=" + std::to_string(openat_error) +
+                " direct=" + std::to_string(direct_open_error) +
+                " rootstat=" + std::to_string(held_root_error) +
+                " identity=" + std::to_string(identity_mismatch ? 1 : 0);
+            return {};
+        }
         struct stat st{};
         if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
             static_cast<std::uint64_t>(st.st_size) > max_size) {
