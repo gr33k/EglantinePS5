@@ -345,6 +345,9 @@ int main(int argc, char** argv) {
         Eden::FilesystemAccessStatus() = static_cast<int>(elevation::request(
             elevation::Capability::filesystem, Eden::EmuHubProviderMode() ? nullptr : "/app0/lapy.elf"));
         if (nested_emuhub) {
+            Eden::BootTrace::Line("filesystem access before NUP status=%d path=%s uid %d/%d",
+                                  Eden::FilesystemAccessStatus(), elevation::path(),
+                                  static_cast<int>(getuid()), static_cast<int>(geteuid()));
             if (!Eden::FilesystemAccess()) return 2;
             if (direct_nup) {
                 std::string bind_error;

@@ -63,7 +63,10 @@ public:
         const int dir = ::open(std::string(root).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         if (dir < 0) return fail("open root");
         int fd = ::openat(dir, std::string(name).c_str(), O_RDONLY | O_NOFOLLOW);
-        const int openat_error = errno;
+        const int openat_error = fd < 0 ? errno : 0;
+        int direct_open_error = 0;
+        int held_root_error = 0;
+        bool identity_mismatch = false;
         if (fd < 0 && (openat_error == EPERM || openat_error == EACCES ||
                        openat_error == ENOTSUP || openat_error == EOPNOTSUPP ||
                        openat_error == ENOSYS)) {
@@ -73,6 +76,7 @@ public:
             struct stat held_root{}, current_root{}, source{};
             if (::fstat(dir, &held_root) == 0) {
                 fd = ::open(std::string(path).c_str(), O_RDONLY | O_NOFOLLOW);
+                direct_open_error = fd < 0 ? errno : 0;
                 const bool same_root = fd >= 0 &&
                     ::lstat(std::string(root).c_str(), &current_root) == 0 &&
                     S_ISDIR(current_root.st_mode) &&
@@ -80,13 +84,15 @@ public:
                     current_root.st_ino == held_root.st_ino &&
                     ::fstat(fd, &source) == 0 &&
                     source.st_dev == held_root.st_dev;
-                if (!same_root && fd >= 0) { ::close(fd); fd = -1; }
-            }
+                if (!same_root && fd >= 0) { identity_mismatch = true; ::close(fd); fd = -1; }
+            } else held_root_error = errno;
         }
-        const int source_error = errno;
         ::close(dir);
         if (fd < 0) {
-            if (error) *error = "open source errno=" + std::to_string(source_error);
+            if (error) *error = "open source openat=" + std::to_string(openat_error) +
+                " direct=" + std::to_string(direct_open_error) +
+                " rootstat=" + std::to_string(held_root_error) +
+                " identity=" + std::to_string(identity_mismatch ? 1 : 0);
             return {};
         }
         struct stat st{};
