@@ -17,5 +17,5 @@ p.write_bytes(superblock+toc+b"\0")
 PY
 ${CXX:-c++} -std=c++20 -O0 -Wall -Wextra -Werror -Iheadless tools/tests/test_emuhub_held_nup_fd.cpp -lcrypto -o "$scratch/held"
 "$scratch/held" "$scratch/minimal.nup"
-${CXX:-c++} -std=c++20 -O0 -Wall -Wextra -Werror -I. tools/tests/test_emuhub_openat_fallback.cpp -lcrypto -Wl,--wrap=openat -o "$scratch/openat-fallback"
+${CXX:-c++} -std=c++20 -O0 -Wall -Wextra -Werror -I. tools/tests/test_emuhub_openat_fallback.cpp -lcrypto -Wl,--wrap=openat -Wl,--wrap=fstat -o "$scratch/openat-fallback"
 "$scratch/openat-fallback"

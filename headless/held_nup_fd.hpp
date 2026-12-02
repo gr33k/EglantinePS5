@@ -71,9 +71,10 @@ public:
                        openat_error == ENOTSUP || openat_error == EOPNOTSUPP ||
                        openat_error == ENOSYS)) {
             // PS5's mounted USB route can deny openat even when direct open
-            // succeeds. The root and leaf were already checked above; hold
-            // the root and verify its identity still matches after the open.
-            struct stat held_root{}, current_root{}, source{};
+            // succeeds. Preserve the held root identity across the direct
+            // O_NOFOLLOW leaf open. A mounted file can report a different
+            // device ID from its directory, so that is not a root check.
+            struct stat held_root{}, current_root{};
             if (::fstat(dir, &held_root) == 0) {
                 fd = ::open(std::string(path).c_str(), O_RDONLY | O_NOFOLLOW);
                 direct_open_error = fd < 0 ? errno : 0;
@@ -81,9 +82,7 @@ public:
                     ::lstat(std::string(root).c_str(), &current_root) == 0 &&
                     S_ISDIR(current_root.st_mode) &&
                     current_root.st_dev == held_root.st_dev &&
-                    current_root.st_ino == held_root.st_ino &&
-                    ::fstat(fd, &source) == 0 &&
-                    source.st_dev == held_root.st_dev;
+                    current_root.st_ino == held_root.st_ino;
                 if (!same_root && fd >= 0) { identity_mismatch = true; ::close(fd); fd = -1; }
             } else held_root_error = errno;
         }
