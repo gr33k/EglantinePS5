@@ -83,8 +83,12 @@ public:
                 if (!same_root && fd >= 0) { ::close(fd); fd = -1; }
             }
         }
+        const int source_error = errno;
         ::close(dir);
-        if (fd < 0) return fail("open source");
+        if (fd < 0) {
+            if (error) *error = "open source errno=" + std::to_string(source_error);
+            return {};
+        }
         struct stat st{};
         if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
             static_cast<std::uint64_t>(st.st_size) > max_size) {
