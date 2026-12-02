@@ -62,7 +62,27 @@ public:
         for (unsigned char c : name) if (c < 0x20 || c == 0x7f) return fail("name");
         const int dir = ::open(std::string(root).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         if (dir < 0) return fail("open root");
-        const int fd = ::openat(dir, std::string(name).c_str(), O_RDONLY | O_NOFOLLOW);
+        int fd = ::openat(dir, std::string(name).c_str(), O_RDONLY | O_NOFOLLOW);
+        const int openat_error = errno;
+        if (fd < 0 && (openat_error == EPERM || openat_error == EACCES ||
+                       openat_error == ENOTSUP || openat_error == EOPNOTSUPP ||
+                       openat_error == ENOSYS)) {
+            // PS5's mounted USB route can deny openat even when direct open
+            // succeeds. The root and leaf were already checked above; hold
+            // the root and verify its identity still matches after the open.
+            struct stat held_root{}, current_root{}, source{};
+            if (::fstat(dir, &held_root) == 0) {
+                fd = ::open(std::string(path).c_str(), O_RDONLY | O_NOFOLLOW);
+                const bool same_root = fd >= 0 &&
+                    ::lstat(std::string(root).c_str(), &current_root) == 0 &&
+                    S_ISDIR(current_root.st_mode) &&
+                    current_root.st_dev == held_root.st_dev &&
+                    current_root.st_ino == held_root.st_ino &&
+                    ::fstat(fd, &source) == 0 &&
+                    source.st_dev == held_root.st_dev;
+                if (!same_root && fd >= 0) { ::close(fd); fd = -1; }
+            }
+        }
         ::close(dir);
         if (fd < 0) return fail("open source");
         struct stat st{};
