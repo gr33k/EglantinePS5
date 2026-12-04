@@ -8,9 +8,17 @@
 #include <unistd.h>
 #include "headless/held_nup_fd.hpp"
 static bool synthetic_file_device = false;
+static bool synthetic_root_lstat = false;
 static bool replace_root = false;
 static std::string root_to_replace, displaced_root, replacement_root;
 extern "C" int __real_fstat(int, struct stat*);
+extern "C" int __real_lstat(const char*, struct stat*);
+extern "C" int __wrap_lstat(const char* path, struct stat* st) {
+    const int rc = __real_lstat(path, st);
+    if (rc == 0 && synthetic_root_lstat && S_ISDIR(st->st_mode))
+        st->st_ino = static_cast<ino_t>(st->st_ino + 1);
+    return rc;
+}
 extern "C" int __wrap_fstat(int fd, struct stat* st) {
     const int rc = __real_fstat(fd, st);
     if (rc == 0 && synthetic_file_device && S_ISREG(st->st_mode))
@@ -49,6 +57,13 @@ int main() {
     held = emuhub_direct_nup::HeldNupFd::OpenAt(real, root, 1024, &error);
     synthetic_file_device = false;
     if (!held) { std::fprintf(stderr,"different file device rejected: %s\n",error.c_str()); return 8; }
+    held.reset();
+    // PS5 can expose a synthetic root inode through lstat(path) even
+    // though two opened directory handles identify the same root.
+    synthetic_root_lstat = true;
+    held = emuhub_direct_nup::HeldNupFd::OpenAt(real, root, 1024, &error);
+    synthetic_root_lstat = false;
+    if (!held) { std::fprintf(stderr,"synthetic root lstat rejected: %s\n",error.c_str()); return 13; }
     held.reset();
     const std::string link = root + "/b.nup";
     if (symlink(real.c_str(), link.c_str())) return 6;

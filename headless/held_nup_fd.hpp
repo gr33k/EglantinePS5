@@ -66,6 +66,7 @@ public:
         const int openat_error = fd < 0 ? errno : 0;
         int direct_open_error = 0;
         int held_root_error = 0;
+        int reopened_root_error = 0;
         bool identity_mismatch = false;
         if (fd < 0 && (openat_error == EPERM || openat_error == EACCES ||
                        openat_error == ENOTSUP || openat_error == EOPNOTSUPP ||
@@ -78,11 +79,19 @@ public:
             if (::fstat(dir, &held_root) == 0) {
                 fd = ::open(std::string(path).c_str(), O_RDONLY | O_NOFOLLOW);
                 direct_open_error = fd < 0 ? errno : 0;
-                const bool same_root = fd >= 0 &&
-                    ::lstat(std::string(root).c_str(), &current_root) == 0 &&
+                // PS5's mounted USB root can report a different synthetic
+                // identity through lstat(path) than through fstat(open(path)).
+                // Compare two held directory descriptors instead, while
+                // refusing symlinks on both root opens.
+                const int current_dir = fd >= 0 ?
+                    ::open(std::string(root).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW) : -1;
+                if (fd >= 0 && current_dir < 0) reopened_root_error = errno;
+                const bool same_root = fd >= 0 && current_dir >= 0 &&
+                    ::fstat(current_dir, &current_root) == 0 &&
                     S_ISDIR(current_root.st_mode) &&
                     current_root.st_dev == held_root.st_dev &&
                     current_root.st_ino == held_root.st_ino;
+                if (current_dir >= 0) ::close(current_dir);
                 if (!same_root && fd >= 0) { identity_mismatch = true; ::close(fd); fd = -1; }
             } else held_root_error = errno;
         }
@@ -91,6 +100,7 @@ public:
             if (error) *error = "open source openat=" + std::to_string(openat_error) +
                 " direct=" + std::to_string(direct_open_error) +
                 " rootstat=" + std::to_string(held_root_error) +
+                " rootreopen=" + std::to_string(reopened_root_error) +
                 " identity=" + std::to_string(identity_mismatch ? 1 : 0);
             return {};
         }
