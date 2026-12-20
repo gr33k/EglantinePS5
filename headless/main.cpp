@@ -15,6 +15,9 @@
 #include <exception>
 #include "assets_dir.h"
 #include "forwarded_launch.h"
+#include "emuhub_switch2_ticket.hpp"
+#include "emuhub_direct_nup.hpp"
+#include "held_nup_vfs.hpp"
 #include "gpu_failure.h"
 #include "guest_fault.h"
 #include "jit_list.h"
@@ -37,6 +40,7 @@ extern "C" size_t eden_heap_last_failure(unsigned*, size_t*);
 #include <mutex>
 #include <thread>
 #include <new>
+#include <memory>
 #include <string_view>
 #include <stdexcept>
 #include <fstream>
@@ -83,6 +87,7 @@ extern "C" std::size_t eden_fastmem64_save_sites(const char*, unsigned long long
 #include "eglantineps5/version.h"
 extern "C" void ps5_opengl_heap_snapshot(const char*, unsigned);
 extern "C" std::int64_t sceKernelGetDirectMemorySize();
+extern "C" int sceSystemServiceLoadExec(const char*, const char* const*);
 #else
 #include <malloc.h>
 #include "mock_devices.h"
@@ -194,6 +199,7 @@ static void MigrateSandboxData() {
 // it is a rename of each folder. Nothing moves unless all of it can: a folder chosen in Settings,
 // or anything already in /data/eglantineps5, leaves everything where it is.
 static void MoveGameFilesOutOfTheApp() {
+    if (Eden::EmuHubProviderMode()) return;
     const std::string from = std::string{Eden::kInstallDir} + "/assets", to = Eden::kDefaultAssetsDir;
     const std::string saved = Eden::LoadSavedAssetsDir();
     if ((!saved.empty() && saved != from) || !Eden::FileExists(from + "/keys/prod.keys") ||
@@ -265,8 +271,54 @@ static void UpdateGrips(Core::System& system, Eden::Pad& pad) {
 void EdenRegisterNirBackend(); // nir_backend.cpp
 #endif
 
+#ifdef PS5_NATIVE
+static void ReturnToEmuHubFrontend() {
+    for (const char* path : {"/app0/es-de/es-de.bin",
+            "/system_ex/app/PPSA91337/es-de/es-de.bin",
+            "/data/homebrew/PPSA91337/es-de/es-de.bin",
+            "/mnt/sandbox/PPSA91337_000/app0/es-de/es-de.bin"}) {
+        if (!Eden::FileExists(path)) continue;
+        const int result = sceSystemServiceLoadExec(path, nullptr);
+        if (result >= 0) {
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+            return;
+        }
+    }
+}
+#endif
+
+extern "C" int eden_emuhub_provider_mode() { return Eden::EmuHubProviderMode() ? 1 : 0; }
+
 int main(int argc, char** argv) {
+    std::shared_ptr<emuhub_direct_nup::HeldNupFd> held_nup;
+#ifdef PS5_NATIVE
+    const bool nested_emuhub = Eden::FileExists("/app0/es-de/es-de.bin") &&
+        Eden::FileExists("/app0/providers/switch2/eboot.bin");
+    SCOPE_EXIT { if (nested_emuhub) ReturnToEmuHubFrontend(); };
+    std::string provider_rom;
+    bool direct_nup = false;
+    if (nested_emuhub) {
+        Eden::EmuHubProviderMode() = true;
+        const auto requested = Eden::ParseForwardedArgs(argc, argv);
+        if (!requested.rom.empty()) {
+            // A direct NUP launch is an explicit signed-wheel invocation. It
+            // cannot be mixed with the legacy prepared-folder request.
+            if (!requested.exit_after_game ||
+                !emuhub_direct_nup::path_ok(requested.rom) ||
+                Eden::FileExists(emuhub_switch2::kRequest.data())) return 2;
+            provider_rom = requested.rom;
+            direct_nup = true;
+        } else {
+            const auto ticket = emuhub_switch2::consume(emuhub_switch2::kRequest.data());
+            if (!ticket) return 2;
+            provider_rom = ticket->boot;
+        }
+    }
+#endif
     try {
+#ifdef PS5_NATIVE
+        SCOPE_EXIT { eden_clear_direct_nup(); };
+#endif
 #ifdef EDEN_PS5_RADV
         // Compute shaders reach RADV as NIR where translatable (nir_handoff.h; EDEN_NX2_NIR=0: SPIR-V).
         EdenRegisterNirBackend();
@@ -290,7 +342,31 @@ int main(int argc, char** argv) {
         if (access("/app0/no-filesystem-access.txt", F_OK) == 0) Eden::FilesystemAccessStatus() = 99;
         else
 #endif
-        Eden::FilesystemAccessStatus() = static_cast<int>(elevation::request(elevation::Capability::filesystem));
+        Eden::FilesystemAccessStatus() = static_cast<int>(elevation::request(
+            elevation::Capability::filesystem, Eden::EmuHubProviderMode() ? nullptr : "/app0/lapy.elf"));
+        if (nested_emuhub) {
+            Eden::BootTrace::Line("filesystem access before NUP status=%d path=%s uid %d/%d",
+                                  Eden::FilesystemAccessStatus(), elevation::path(),
+                                  static_cast<int>(getuid()), static_cast<int>(geteuid()));
+            if (!Eden::FilesystemAccess()) return 2;
+            if (direct_nup) {
+                std::string bind_error;
+                for (const auto root : emuhub_direct_nup::kRoots) {
+                    if (!emuhub_direct_nup::under(provider_rom, root)) continue;
+                    held_nup = emuhub_direct_nup::HeldNupFd::OpenAt(
+                        provider_rom, root, 64ull * 1024 * 1024 * 1024, &bind_error);
+                    break;
+                }
+                if (!held_nup || !held_nup->ValidateContainer(&bind_error)) {
+                    Eden::BootTrace::Line("direct NUP open failed: %s", bind_error.c_str());
+                    return 2;
+                }
+                eden_bind_direct_nup(provider_rom.c_str(),
+                                     std::make_shared<emuhub_direct_nup::HeldVfsFile>(held_nup));
+            } else if (!emuhub_switch2::ready()) {
+                return 2;
+            }
+        }
         Eden::BootTrace::Line("filesystem access returned status=%d, uid %d/%d gid %d/%d", Eden::FilesystemAccessStatus(),
                               static_cast<int>(getuid()), static_cast<int>(geteuid()), static_cast<int>(getgid()),
                               static_cast<int>(getegid()));
@@ -305,7 +381,7 @@ int main(int argc, char** argv) {
         // root, which may set its group.
         if (getegid() != getgid() && setegid(getgid()) != 0)
             Eden::Report("filesystem access", "Could not match the effective group; RADV's disk cache stays off");
-        if (Eden::FilesystemAccess()) {
+        if (Eden::FilesystemAccess() && !Eden::EmuHubProviderMode()) {
             MigrateSandboxData();
             MoveGameFilesOutOfTheApp();
         }
@@ -463,14 +539,26 @@ int main(int argc, char** argv) {
         std::string launch_error;
         // The previous run crashed: the launcher says where its report is.
         if (!last_crash.report.empty()) launch_error = std::string{Eden::Crash::kNotice} + last_crash.report;
-        const Eden::ForwardedArgs forwarded = Eden::ParseForwardedArgs(argc, argv);
+        Eden::ForwardedArgs forwarded = Eden::ParseForwardedArgs(argc, argv);
+#ifdef PS5_NATIVE
+        if (nested_emuhub) {
+            forwarded.rom = provider_rom;
+            forwarded.exit_after_game = true;
+        }
+#endif
         std::string forwarded_game;
         bool forwarded_session = false;
         if (!forwarded.rom.empty() && last_crash.report.empty()) {
             std::string path = Eden::ResolveForwardedRom(forwarded.rom, Eden::AssetsPath("roms"));
-            if (const auto main = Eden::ExtractedGameMain(path); !main.empty()) path = main;
-            if (!path.empty() && Eden::FileExists(path)) forwarded_game = path;
+            if (!held_nup) {
+                if (const auto main = Eden::ExtractedGameMain(path); !main.empty()) path = main;
+            }
+            if (!path.empty() && ((held_nup && path == held_nup->Path()) || Eden::FileExists(path)))
+                forwarded_game = path;
             else launch_error = "Forwarded game not found: " + (path.empty() ? forwarded.rom : path);
+#ifdef PS5_NATIVE
+            if (nested_emuhub && forwarded_game.empty()) return 2;
+#endif
             Eden::BootTrace::Line("forwarded game: %s", forwarded_game.empty() ? "not found" : "found");
         }
 #ifdef MKW_DIAGNOSTIC_INPUT
@@ -627,6 +715,9 @@ int main(int argc, char** argv) {
             Eden::Report("exit", "Forwarded game ended");
             return 0;
         } else {
+#ifdef PS5_NATIVE
+        if (nested_emuhub) return 2; // Never expose the standalone library in provider mode.
+#endif
         guest_fault_retries = 0;
         forwarded_session = false;
 #if defined(EDEN_DEV_PROFILE) || defined(EDEN_DEV_ROM_ID)
@@ -736,7 +827,8 @@ int main(int argc, char** argv) {
             throw std::runtime_error("Vulkan is not available in this build yet. Select OpenGL in Settings > Video to play.");
 #endif
         Eden::Report("launch", Eden::BackendName(backend));
-        const bool game = std::filesystem::is_regular_file(selected_game);
+        const bool game = (held_nup && selected_game == held_nup->Path()) ||
+                          std::filesystem::is_regular_file(selected_game);
         if (!game) throw std::runtime_error("Selected ROM is no longer available");
         const char* guest = selected_game.c_str();
         // The audio and the renderer read this game's own settings (Library > Game settings).
@@ -1440,6 +1532,8 @@ int main(int argc, char** argv) {
             }
 #endif
             Core::System system;
+            if (held_nup && selected_game == held_nup->Path())
+                system.SetFilesystem(std::make_shared<emuhub_direct_nup::HeldNupFilesystem>(held_nup));
             SCOPE_EXIT { game_contents.ClearAllEntries(); };
             passed("core_constructed");
 #ifdef EDEN_PS5_OPENGL
@@ -1499,11 +1593,8 @@ int main(int argc, char** argv) {
                     .applet_id = Service::AM::AppletId::Application,
                 };
 #ifdef PS5_NATIVE
-                // While a game loads nothing else reads the controller, so Touchpad + L1 did nothing
-                // until the game ran: a load that hung could only be left by closing EglantinePS5.
-                // Now it is heard here too. The stop limit starts at the press (stop_limit.h): a
-                // load that finishes within it ends as a normal stop, one that does not ends with
-                // the app starting again at the launcher.
+                // Poll the EmuHub menu while loading as well. Only a visible menu and
+                // deliberate Return confirmation may request a game stop.
                 std::atomic<bool> left_while_loading{false};
                 std::jthread load_watch;
                 if (pad && game) load_watch = std::jthread([&](std::stop_token stop) {
@@ -1518,7 +1609,7 @@ int main(int argc, char** argv) {
                         const bool asked = false;
 #endif
                         if (pad->TakeReturnToMenu() || asked) {
-                            Eden::Report("exit", "Touchpad + L1 while the game loads: leaving as soon as it can be stopped");
+                            Eden::Report("exit", "Confirmed EmuHub menu return while loading");
                             Eden::StopLimit::Begin();
                             left_while_loading = true;
                             break;
