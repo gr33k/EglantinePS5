@@ -8,6 +8,8 @@
 #include "common/logging.h"
 #include "gameplay_test.h"
 #include "switch_menu_view.h"
+#include "emuhub_quick_menu.hpp"
+#include "emuhub_options_gate.h"
 #include "input_common/input_poller.h"
 #include <utility>
 
@@ -378,6 +380,16 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
         // Player 1 owns the EmuHub menu. Touchpad+L1 is never an exit shortcut.
         constexpr ButtonMask old_chord = kButtonTouchPad | kButtonL1;
         constexpr ButtonMask hud_chord = kButtonTouchPad | kButtonR1;
+        // Process the raw chord first. Only the standalone guest button is delayed.
+        if (player==0) {
+            const bool both=(sample.buttons & (kButtonTouchPad|kButtonOptions))==(kButtonTouchPad|kButtonOptions);
+            const bool guest=Quick::options_gate.sample(raw.timestamp_us,(sample.buttons&kButtonOptions)!=0,
+                !is_usable(raw)||menu.captures_game_input()||slot.suppress_until_release||both);
+            if (!both && !menu.captures_game_input() && !slot.suppress_until_release) {
+                sample.buttons &= ~kButtonOptions;
+                if (guest) sample.buttons |= kButtonOptions;
+            }
+        }
         const auto pressed = sample.buttons;
         const bool legacy = (pressed & old_chord) == old_chord;
         if (player == 0) {
@@ -389,13 +401,7 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
             if (pressed & kButtonDown) controls |= emuhub_switch_menu::down;
             if (pressed & kButtonCross) controls |= cross;
             if (pressed & kButtonCircle) controls |= circle;
-            const auto old_page = menu.page();
-            const auto old_choice = menu.choice();
-            const auto action = menu.consume(controls, SwitchMenu::Visible(menu_generation));
-            if (menu.page() != old_page || menu.choice() != old_choice)
-                menu_generation = SwitchMenu::Publish(menu.page(), menu.choice());
-            if (action == Action::exit_confirmed) return_to_menu = true;
-            if (action == Action::opened)
+            if (Quick::navigator.consume(menu, controls, menu_generation, mapping, hud_toggle, return_to_menu))
                 for (auto& player_slot : slots) player_slot.suppress_until_release = true;
         }
         if (menu.captures_game_input() || slot.suppress_until_release || legacy) {
@@ -549,6 +555,8 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
             }
         }
     }
+    // Do not re-emit Plus, Minus or a mapped Create after neutralizing the pad.
+    if (menu.captures_game_input() || slot.suppress_until_release) return;
     // Once per poll: a touchpad held long enough becomes a held press, and a tap's press runs out.
     if ((last_buttons & kButtonTouchPad) != 0 && !slot.touch_chord && !slot.select_held &&
         ++slot.touch_polls >= kSelectHoldPolls)
