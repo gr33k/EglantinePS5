@@ -378,8 +378,6 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
         if (recording) GameplayTest::Record(raw);
         auto sample = is_usable(raw) ? raw : neutral_data(raw.timestamp_us);
         // Player 1 owns the EmuHub menu. Touchpad+L1 is never an exit shortcut.
-        constexpr ButtonMask old_chord = kButtonTouchPad | kButtonL1;
-        constexpr ButtonMask hud_chord = kButtonTouchPad | kButtonR1;
         // Process the raw chord first. Only the standalone guest button is delayed.
         if (player==0) {
             const bool both=(sample.buttons & (kButtonTouchPad|kButtonOptions))==(kButtonTouchPad|kButtonOptions);
@@ -391,20 +389,21 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
             }
         }
         const auto pressed = sample.buttons;
-        const bool legacy = (pressed & old_chord) == old_chord;
         if (player == 0) {
             using namespace emuhub_switch_menu;
             std::uint32_t controls = 0;
             if (pressed & kButtonTouchPad) controls |= touchpad;
             if (pressed & kButtonOptions) controls |= options;
             if (pressed & kButtonUp) controls |= up;
+            if (pressed & kButtonLeft) controls |= 64u;
+            if (pressed & kButtonRight) controls |= 128u;
             if (pressed & kButtonDown) controls |= emuhub_switch_menu::down;
             if (pressed & kButtonCross) controls |= cross;
             if (pressed & kButtonCircle) controls |= circle;
             if (Quick::navigator.consume(menu, controls, menu_generation, mapping, hud_toggle, return_to_menu))
                 for (auto& player_slot : slots) player_slot.suppress_until_release = true;
         }
-        if (menu.captures_game_input() || slot.suppress_until_release || legacy) {
+        if (menu.captures_game_input() || slot.suppress_until_release) {
             slot.suppress_until_release = true;
             slot.touch_chord = true;
             slot.select_held = false;
@@ -424,21 +423,12 @@ void Pad::Consume(std::size_t player, std::span<const ps5::pad::Data> samples) {
             }
             continue;
         }
-        if ((pressed & hud_chord) == hud_chord &&
-            (last_buttons & hud_chord) != hud_chord)
-            hud_toggle = true;
-        if ((pressed & hud_chord) == hud_chord)
-            sample.buttons &= ~(kButtonTouchPad | kButtonR1);
         // The touchpad on its own: see kSelectTapPolls.
         const bool touch = (pressed & kButtonTouchPad) != 0;
         const bool touched = (last_buttons & kButtonTouchPad) != 0;
         if (touch && !touched) {
             slot.touch_chord = false;
             slot.touch_polls = 0;
-        }
-        if (touch && (pressed & (kButtonL1 | kButtonR1)) != 0) {
-            slot.touch_chord = true;
-            slot.select_held = false;
         }
         if (!touch && touched) {
             if (!slot.touch_chord && !slot.select_held) slot.select_pulse = kSelectTapPolls + 1;
