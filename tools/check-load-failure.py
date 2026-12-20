@@ -2,7 +2,6 @@ from pathlib import Path
 import subprocess,tempfile
 from eglantine_source import EGLANTINE, source as eglantine_source  # the core, part of this repository
 r=Path(__file__).resolve().parents[1]
-c=Path((r/'.local/headless-cache').read_text().strip())
 s=eglantine_source('src/core/core.cpp')
 backing='    std::optional<Core::DeviceMemory> device_memory;'
 kernel='    Kernel::KernelCore kernel;'

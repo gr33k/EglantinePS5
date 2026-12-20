@@ -6,7 +6,6 @@ from eglantine_source import EGLANTINE, source as eglantine_source  # the core, 
 root = Path(__file__).resolve().parents[1]
 main = (root / 'headless/main.cpp').read_text()
 graphics = (root / 'headless/graphics.cpp').read_text()
-cache = Path((root / '.local/headless-cache').read_text().strip())
 renderer = eglantine_source('src/video_core/renderer_opengl/renderer_opengl.cpp')
 
 assert 'm_current_frame != 29' not in renderer

@@ -272,13 +272,16 @@ void EdenRegisterNirBackend(); // nir_backend.cpp
 #endif
 
 #ifdef PS5_NATIVE
-static void ReturnToEmuHubFrontend() {
+#include "nup_after.hpp"
+static void ReturnToEmuHubFrontend(nup_after::Proof& proof, int game_fd) {
     for (const char* path : {"/app0/es-de/es-de.bin",
             "/system_ex/app/PPSA91337/es-de/es-de.bin",
             "/data/homebrew/PPSA91337/es-de/es-de.bin",
             "/mnt/sandbox/PPSA91337_000/app0/es-de/es-de.bin"}) {
         if (!Eden::FileExists(path)) continue;
+        proof.publish(game_fd);
         const int result = sceSystemServiceLoadExec(path, nullptr);
+        if (result < 0) proof.revoke();
         if (result >= 0) {
             std::this_thread::sleep_for(std::chrono::seconds(10));
             return;
@@ -294,7 +297,8 @@ int main(int argc, char** argv) {
 #ifdef PS5_NATIVE
     const bool nested_emuhub = Eden::FileExists("/app0/es-de/es-de.bin") &&
         Eden::FileExists("/app0/providers/switch2/eboot.bin");
-    SCOPE_EXIT { if (nested_emuhub) ReturnToEmuHubFrontend(); };
+    nup_after::Proof proof;
+    SCOPE_EXIT { if (nested_emuhub) ReturnToEmuHubFrontend(proof, held_nup ? held_nup->ReceiptFd() : -1); };
     std::string provider_rom;
     bool direct_nup = false;
     if (nested_emuhub) {
@@ -361,6 +365,7 @@ int main(int argc, char** argv) {
                     Eden::BootTrace::Line("direct NUP open failed: %s", bind_error.c_str());
                     return 2;
                 }
+                proof.capture(argc, argv, provider_rom, held_nup->ReceiptFd(), held_nup->ReceiptInitial());
                 eden_bind_direct_nup(provider_rom.c_str(),
                                      std::make_shared<emuhub_direct_nup::HeldVfsFile>(held_nup));
             } else if (!emuhub_switch2::ready()) {
@@ -713,6 +718,9 @@ int main(int argc, char** argv) {
             Eden::BootTrace::Line("starting the forwarded game");
         } else if (forwarded_session && forwarded.exit_after_game && launch_error.empty()) {
             Eden::Report("exit", "Forwarded game ended");
+#ifdef PS5_NATIVE
+            proof.finish(guest_fault_retries == 0 && relaunch_game.empty());
+#endif
             return 0;
         } else {
 #ifdef PS5_NATIVE
@@ -1858,6 +1866,9 @@ int main(int argc, char** argv) {
                     std::fputs(line, stderr);
                 });
                 system.Run();
+#ifdef PS5_NATIVE
+                const auto frame_start = Eden::Display::gameplay_frame.load(std::memory_order_relaxed);
+#endif
 #if defined(EDEN_DEV_PROFILE) && defined(PS5_NATIVE)
                 Eden::Stall::Trace("main running");
                 Eden::Stall::Disarm();
@@ -2077,12 +2088,18 @@ int main(int argc, char** argv) {
 #ifdef PS5_NATIVE
                         room_lost = rooms.GameConnectionLost();
 #endif
-                        if (pad->TakeReturnToMenu() || room_lost) {
+                        const bool confirmed_return = pad->TakeReturnToMenu();
+                        if (confirmed_return || room_lost) {
                             // From here the player is waiting to leave (stop_limit.h).
                             Eden::StopLimit::Begin();
                             std::lock_guard lock(completion->mutex);
                             completion->return_to_menu = true;
                             completion->room_lost = room_lost;
+#ifdef PS5_NATIVE
+                            proof.confirm(confirmed_return && game && !room_lost && !left_while_loading &&
+                                !completion->exited && !completion->failure && completion->guest_fault.empty(),
+                                frame_start, Eden::Display::gameplay_frame.load(std::memory_order_relaxed));
+#endif
                             completion->wake.notify_one();
                             break;
                         }
@@ -2289,6 +2306,14 @@ int main(int argc, char** argv) {
                     if (!captured) throw std::runtime_error("No completed game frame capture");
                 }
 #endif
+#endif
+#ifdef PS5_NATIVE
+                if (proof.armed) {
+                    proof.shutdown(game && cycle == 0 && forwarded_session && return_to_menu &&
+                        !left_while_loading && selected_game == provider_rom && guest_fault_retries == 0 &&
+                        completion->guest_fault.empty() && !completion->room_lost && !completion->failure &&
+                        !Eden::TakeGpuFailure() && Eden::TakeGuestFault().empty());
+                }
 #endif
                 if (game) LOG_INFO(Frontend, "EDEN_GAME_SESSION_END {}", cycle + 1);
             }

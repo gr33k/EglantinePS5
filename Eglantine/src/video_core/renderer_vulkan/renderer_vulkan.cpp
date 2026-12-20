@@ -1,3 +1,4 @@
+#include <chrono>
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -222,6 +223,13 @@ RendererVulkan::~RendererVulkan() {
     void(device.GetLogical().WaitIdle());
 }
 
+// Draw the menu on the game itself. Use a blank fallback only when the guest
+// stops presenting, so it cannot alternate with normal frames during play.
+static std::atomic<long long> last_game_present_ms{0};
+static long long menu_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {
     const bool trace = Common::DkbFrameTrace::Enabled();
     const auto entered = trace ? std::chrono::steady_clock::now()
@@ -249,6 +257,11 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     const auto acquired = trace ? std::chrono::steady_clock::now()
                                 : std::chrono::steady_clock::time_point{};
 
+    const auto menu_state = Eden::SwitchMenu::view.load(std::memory_order_acquire);
+    const auto menu_generation =
+        static_cast<Eden::SwitchMenu::Page>(menu_state & 0xffu) == Eden::SwitchMenu::Page::closed
+            ? 0u : static_cast<std::uint32_t>(menu_state >> 32);
+    const auto menu_ticket = Eden::SwitchMenu::BeginPresentation(frame, menu_generation);
     scheduler.RequestOutsideRenderPassOperationContext();
     blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
                                render_window.GetFramebufferLayout(),
@@ -282,6 +295,10 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     {
         const VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::Present};
         present_manager.Present(frame);
+    if (Eden::SwitchMenu::FullyDrawn(menu_ticket, menu_generation))
+        Eden::SwitchMenu::MarkPresented(menu_generation);
+    Eden::SwitchMenu::EndPresentation(menu_ticket);
+    last_game_present_ms.store(menu_now_ms(),std::memory_order_relaxed);
     }
     const auto presented = trace ? std::chrono::steady_clock::now()
                                  : std::chrono::steady_clock::time_point{};
@@ -322,6 +339,8 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 // Runs on the existing GPU worker, before the first guest Composite. Reuse its
 // swapchain and composition pass without guest captures or FPS notifications.
 void RendererVulkan::PresentLoading() {
+    if (Eden::SwitchMenu::Open() &&
+        menu_now_ms()-last_game_present_ms.load(std::memory_order_relaxed)<300) return;
     const auto menu_state = Eden::SwitchMenu::view.load(std::memory_order_acquire);
     const auto menu_generation =
         static_cast<Eden::SwitchMenu::Page>(menu_state & 0xffu) == Eden::SwitchMenu::Page::closed

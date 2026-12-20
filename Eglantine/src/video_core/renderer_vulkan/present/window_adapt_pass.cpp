@@ -163,10 +163,15 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
             };
             unsigned rows_drawn = 0;
             for (unsigned row = 0; row < Eden::SwitchMenu::kRows; ++row) {
-                auto line = Eden::GetVulkanMenuLine(menu_state, row);
-                const auto x = units(line.x), y = units(line.y);
-                const auto w = units(Eden::SwitchMenu::kWidth);
-                const auto h = units(Eden::SwitchMenu::kHeight);
+                Eden::HudSnapshot line{};
+                static constexpr uint32_t letters[2][4][28]={{{1041284159u,588830577u,488162865u,588840497u,488162865u,521715247u},{580372015u,1041284159u,520632382u,488162865u,588830577u,1041284159u,0u,1025279038u,589284910u,588830577u,1041284159u},{580372015u,1041284159u,138547359u,488162865u,580372015u,589092465u,0u,138547359u,488162862u,0u,1041284159u,588830577u,488162865u,588840497u,488162865u,521715247u},{520632382u,1041284159u,1041269793u,1041284159u,1007715390u,138547359u,0u,0u,0u,0u,0u,0u,0u,0u,0u,521715247u,589284910u,1007715390u,580033841u}},{{1041284159u,588830577u,488162865u,588840497u,488162865u,521715247u},{580372015u,1041284159u,138547359u,488162865u,580372015u,589092465u,0u,138547359u,488162862u,0u,1041284159u,588830577u,488162865u,588840497u,488162865u,521715247u,134357550u},{488162865u,589092465u,520632382u,589284910u,145278513u,1041284159u,521717295u,0u,35112495u,580372015u,488162862u,1025279038u,580372015u,1041284159u,520632382u,520632382u,0u,588830577u,589284910u,138553905u,0u,521715247u,1041284159u,0u,1041269793u,488162862u,520632382u,138547359u},{580372015u,1041284159u,138547359u,488162865u,580372015u,589092465u,0u,0u,0u,0u,0u,0u,0u,0u,0u,1007715390u,589284910u,589092465u,1007715390u,1041284159u,1041269793u}}};
+                const bool confirm=static_cast<Eden::SwitchMenu::Page>(menu_state&255u)==Eden::SwitchMenu::Page::confirm_return;
+                const bool selected=row==((menu_state&256u)?2u:1u);
+                for(unsigned i=0;i<28;++i)line.glyphs[i]=letters[confirm][row][i];
+                line.loading=0xee000000u | (confirm?8u:0u) | (selected?4u:0u) | row;
+                auto dp=[height=render_area.height](uint32_t v){return v*height/1080u;};
+                const auto w=dp(800),y=dp(380+row*80),h=dp(460+row*80)-y;
+                const auto x=render_area.width>=w?(render_area.width-w)/2:0u;
                 if (!w || !h || x + w > render_area.width || y + h > render_area.height) break;
                 const VkRect2D scissor{{static_cast<int32_t>(x), static_cast<int32_t>(y)}, {w, h}};
                 const VkViewport viewport{static_cast<float>(x), static_cast<float>(y),

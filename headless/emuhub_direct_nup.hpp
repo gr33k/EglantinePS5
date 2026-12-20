@@ -14,6 +14,7 @@ inline constexpr std::string_view kRoots[] = {
     "/mnt/ext1/eglantineps5/roms",
     "/mnt/usb0/eglantineps5/roms",
     "/data/eglantineps5/roms",
+    "/data/homebrew/PPSA91337/content/switch2",
 };
 inline bool name_ok(std::string_view name) {
     if (name.size() < 5 || name.size() > 240 || name == "." || name == ".." ||

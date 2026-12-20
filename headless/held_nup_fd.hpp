@@ -197,6 +197,8 @@ public:
     }
 
     std::size_t Size() const { return static_cast<std::size_t>(initial_.st_size); }
+    int ReceiptFd() const { return fd_; }
+    const struct stat& ReceiptInitial() const { return initial_; }
     const std::string& Path() const { return path_; }
 
 private:
