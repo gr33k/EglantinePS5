@@ -204,10 +204,10 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
             auto dp=[height=render_area.height](uint32_t v){return v*height/1080u;};
             const unsigned width=dp(800), left=render_area.width>=width?(render_area.width-width)/2:0u;
             unsigned rows_drawn=0;
-            const unsigned count=page==3?4u:page==0?8u:7u;
-            const unsigned top=page==3?380u:page==0?236u:272u;
+            const unsigned count=page==3?4u:page==0?8u:page==1?6u:page==5?5u:7u;
+            const unsigned top=(1080u-(92u+72u*(count-2u)+78u))/2u;
             for (unsigned j=0; j<count; ++j) {
-                const unsigned row=(j+1==count)?6u:(j==6?7u:j);
+                const unsigned row=(j+1==count)?6u:((page==1||page==5)&&j+2==count)?5u:(j==6?7u:j);
                 Eden::HudSnapshot line{};
                 for (unsigned k=0;k<28 && words[row][k];++k) line.glyphs[k]=uint32_t(words[row][k]);
                 line.loading=0xee000000u|row|(j+1<count && j==cursor+1?16u:0u)|(page==3?32u:0u)|((page==1||page==5)?64u:0u);

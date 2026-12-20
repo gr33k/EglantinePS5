@@ -56,7 +56,7 @@ void main() {
                 if(x<37.&&r<0.)bg=cyan;
                 if(abs(abs(y-36.)+(x-56.)-7.)<2.6&&abs(y-36.)<10.)bg=cyan;
             }
-            if(row==5 && (text.loading&64u)!=0u){left=36.;ink=vec3(.63,.82,.96);px=2.25;top=27.;bg=base;}
+            if(row==5 && (text.loading&64u)!=0u){left=36.;ink=vec3(.63,.82,.96);px=2.25;top=27.;bg=(x<3.||x>797.)?vec3(.12,.18,.31):base;}
         }
         vec2 local=p-vec2(left,top);
         if(local.x>=0.&&local.y>=0.&&local.y<8.*px){
